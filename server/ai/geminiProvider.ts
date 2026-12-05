@@ -4,15 +4,19 @@ import type {
   ChatRequestPayload,
   LanguageCode,
   ScamAnalysisResult,
-} from '../../src/types/fraud';
-import { AIProviderError, type AIProvider } from './provider';
+  SpeakRequestPayload,
+  SpeakResponsePayload,
+} from '../../src/types/fraud.ts';
+import { AIProviderError, type AIProvider } from './provider.ts';
 import {
   SAFETY_ASSISTANT_SYSTEM_INSTRUCTION,
   SCAM_ANALYZER_SYSTEM_INSTRUCTION,
-} from './prompts';
-import { sanitizeAnalysisOutput, sanitizePlainText } from './validation';
+} from './prompts.ts';
+import { sanitizeAnalysisOutput, sanitizePlainText } from './validation.ts';
 
 const DEFAULT_MODEL = 'gemini-4-hydrogen';
+const TRANSLATION_MODEL = 'gemini-3.1-flash-lite';
+const TTS_MODEL = 'gemini-3.8-flash-lite-tts';
 
 const LANGUAGE_LABELS: Record<LanguageCode, string> = {
   en: 'English',
@@ -22,8 +26,29 @@ const LANGUAGE_LABELS: Record<LanguageCode, string> = {
   te: 'Telugu (తెలుగు)',
 };
 
+const TARGET_SCRIPT_REGEX: Partial<Record<LanguageCode, RegExp>> = {
+  kn: /[\u0C80-\u0CFF]/,
+  hi: /[\u0900-\u097F]/,
+  ta: /[\u0B80-\u0BFF]/,
+  te: /[\u0C00-\u0C7F]/,
+};
+
 function getLanguageLabel(code?: LanguageCode): string {
   return LANGUAGE_LABELS[code ?? 'en'] ?? 'English';
+}
+
+function needsTranslationForSpeech(
+  text: string,
+  targetLang: LanguageCode,
+  sourceLang?: LanguageCode
+): boolean {
+  if (sourceLang && sourceLang !== targetLang) return true;
+  if (targetLang === 'en') {
+    // Check if text is mostly non-Latin script when English speech is requested
+    return /[\u0900-\u0D7F]/.test(text);
+  }
+  const scriptRe = TARGET_SCRIPT_REGEX[targetLang];
+  return scriptRe ? !scriptRe.test(text) : false;
 }
 
 const ANALYSIS_RESPONSE_SCHEMA = {
@@ -138,7 +163,11 @@ const ANALYSIS_RESPONSE_SCHEMA = {
   ],
 };
 
-function getClient(): GoogleGenAI {
+let cachedApiKey: string | null = null;
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedTtsClient: GoogleGenAI | null = null;
+
+function requireApiKey(): string {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey || apiKey === 'MY_GEMINI_API_KEY' || apiKey === 'YOUR_GEMINI_API_KEY') {
     throw new AIProviderError(
@@ -147,15 +176,42 @@ function getClient(): GoogleGenAI {
       503
     );
   }
+  return apiKey;
+}
 
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
+function getClient(): GoogleGenAI {
+  const apiKey = requireApiKey();
+  if (!cachedAiClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
       },
-    },
-  });
+    });
+    cachedTtsClient = null;
+  }
+  return cachedAiClient;
+}
+
+function getTtsClient(): GoogleGenAI {
+  const apiKey = requireApiKey();
+  if (!cachedTtsClient || cachedApiKey !== apiKey) {
+    cachedApiKey = apiKey;
+    // speechMetadata and speechConfig require v1beta (SDK 3.0+ defaults to v1).
+    cachedTtsClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: 'v1beta',
+      httpOptions: {
+        headers: {
+          'User-Agent': 'aistudio-build',
+        },
+      },
+    });
+  }
+  return cachedTtsClient;
 }
 
 function mapGeminiError(error: unknown): AIProviderError {
@@ -248,15 +304,18 @@ export class GeminiScamProvider implements AIProvider {
     let lastError: unknown;
 
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const attemptModel = attempt === maxAttempts ? TRANSLATION_MODEL : this.model;
       try {
         const response = await ai.models.generateContent({
-          model: this.model,
+          model: attemptModel,
           contents: [{ role: 'user', parts }],
           config: {
             systemInstruction: SCAM_ANALYZER_SYSTEM_INSTRUCTION,
             responseMimeType: 'application/json',
             responseSchema: ANALYSIS_RESPONSE_SCHEMA,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+            ...(attemptModel === this.model
+              ? { thinkingConfig: { thinkingLevel: ThinkingLevel.LOW } }
+              : {}),
           },
         });
 
@@ -286,11 +345,12 @@ export class GeminiScamProvider implements AIProvider {
         }
 
         return sanitizeAnalysisOutput(parsed, {
-          providerName: this.name,
+          providerName: `Gemini (${attemptModel})`,
           inputType: payload.inputType,
           submittedText: payload.textContent,
           hadScreenshot: Boolean(payload.imageData),
           scenarioLabel: payload.scenarioLabel,
+          language: payload.language ?? 'en',
         });
       } catch (error) {
         lastError = error;
@@ -353,6 +413,129 @@ export class GeminiScamProvider implements AIProvider {
           );
         }
         return text;
+      } catch (error) {
+        lastError = error;
+        const mapped = mapGeminiError(error);
+        const isTransient = mapped.statusCode >= 500 || mapped.statusCode === 429;
+        if (!isTransient || attempt === maxAttempts) {
+          throw mapped;
+        }
+        await new Promise((resolve) => setTimeout(resolve, 600 * attempt));
+      }
+    }
+
+    throw mapGeminiError(lastError);
+  }
+
+  async synthesizeSpeech(
+    payload: SpeakRequestPayload
+  ): Promise<SpeakResponsePayload> {
+    const targetLanguage = getLanguageLabel(payload.language);
+    let spokenText = sanitizePlainText(payload.text, 2000);
+
+    // Translate/adapt into natural everyday spoken target language when needed
+    if (needsTranslationForSpeech(spokenText, payload.language, payload.sourceLanguage)) {
+      const ai = getClient();
+      const translationPrompt = [
+        `Translate and adapt the scam safety summary below into natural, warm, everyday spoken ${targetLanguage}.`,
+        payload.seniorMode
+          ? 'Keep sentences very short, calm, and easy for senior citizens to hear.'
+          : 'Keep it concise, clear, and easy to listen to (3-6 short sentences).',
+        'Output ONLY the plain spoken text in the target language with no markdown, asterisks, bullet symbols, or headings.',
+        'Preserve numbers like risk scores and 1930 clearly, and keep the reminder that the risk score is an AI estimate, not a guarantee.',
+        '<text_to_speak>',
+        spokenText,
+        '</text_to_speak>',
+      ].join('\n\n');
+
+      const translationModels = [TRANSLATION_MODEL, TRANSLATION_MODEL, this.model];
+      let translatedOk = false;
+
+      for (let i = 0; i < translationModels.length; i++) {
+        try {
+          const translated = await ai.models.generateContent({
+            model: translationModels[i],
+            contents: translationPrompt,
+          });
+          const cleanTranslated = sanitizePlainText(translated.text ?? '', 2000)
+            .replace(/[*#_`]/g, '')
+            .trim();
+          if (cleanTranslated) {
+            spokenText = cleanTranslated;
+            translatedOk = true;
+            break;
+          }
+        } catch (err) {
+          console.warn(
+            `[Dhokha Shield AI] Speech translation attempt ${i + 1} (${translationModels[i]}) failed:`,
+            err instanceof Error ? err.message : String(err)
+          );
+          if (i < translationModels.length - 1) {
+            await new Promise((resolve) => setTimeout(resolve, 700 * (i + 1)));
+          }
+        }
+      }
+
+      if (!translatedOk) {
+        throw new AIProviderError(
+          `Failed to translate speech text into ${targetLanguage}.`,
+          `Could not prepare the ${targetLanguage} voice right now. Please tap the language button again in a moment.`,
+          503
+        );
+      }
+    }
+
+    const ttsAi = getTtsClient();
+    const maxAttempts = 3;
+    let lastError: unknown;
+
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        const response = await ttsAi.models.generateContent({
+          model: TTS_MODEL,
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                {
+                  text: spokenText,
+                  speechMetadata: {
+                    style: payload.seniorMode
+                      ? `Calm, slow, very clear and reassuring voice speaking in ${targetLanguage}`
+                      : `Clear, warm, reassuring safety advisor speaking naturally in ${targetLanguage}`,
+                  },
+                },
+              ],
+            },
+          ],
+          config: {
+            responseModalities: ['AUDIO'],
+            speechConfig: {
+              voiceConfig: {
+                prebuiltVoiceConfig: { voiceName: 'Kore' },
+              },
+            },
+          },
+        });
+
+        const parts = response.candidates?.[0]?.content?.parts ?? [];
+        const audioPart = parts.find((p) => Boolean(p.inlineData?.data));
+        const base64Audio = audioPart?.inlineData?.data;
+
+        if (!base64Audio) {
+          throw new AIProviderError(
+            'No audio returned from Gemini TTS model.',
+            'Could not generate voice audio right now. Please try again.',
+            502
+          );
+        }
+
+        return {
+          audioBase64: base64Audio,
+          mimeType: audioPart?.inlineData?.mimeType || 'audio/wav',
+          spokenText,
+          language: payload.language,
+        };
       } catch (error) {
         lastError = error;
         const mapped = mapGeminiError(error);

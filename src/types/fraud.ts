@@ -52,9 +52,24 @@ export interface ScamAnalysisResult {
   submittedTextPreview: string;
   hadScreenshot: boolean;
   scenarioLabel?: string;
+  language?: LanguageCode;
 }
 
 export type LanguageCode = 'en' | 'kn' | 'hi' | 'ta' | 'te';
+
+export interface SpeakRequestPayload {
+  text: string;
+  language: LanguageCode;
+  sourceLanguage?: LanguageCode;
+  seniorMode?: boolean;
+}
+
+export interface SpeakResponsePayload {
+  audioBase64: string;
+  mimeType: string;
+  spokenText: string;
+  language: LanguageCode;
+}
 
 export interface AnalyzeRequestPayload {
   inputType: SubmissionType;

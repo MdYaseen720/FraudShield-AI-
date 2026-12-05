@@ -6,6 +6,7 @@ import {
   sanitizePlainText,
   validateAnalyzeRequest,
   validateChatRequest,
+  validateSpeakRequest,
   verifyImageMagicBytes,
 } from './validation';
 
@@ -114,4 +115,20 @@ test('validateChatRequest ensures last message is from user and normalizes langu
   });
   assert.equal(valid.ok, true);
   assert.equal(valid.data?.language, 'hi');
+});
+
+test('validateSpeakRequest validates text and normalizes target and source languages', () => {
+  const empty = validateSpeakRequest({ text: '   ', language: 'kn' });
+  assert.equal(empty.ok, false);
+
+  const valid = validateSpeakRequest({
+    text: 'High scam risk detected. Hang up immediately.',
+    language: 'ta',
+    sourceLanguage: 'en',
+    seniorMode: true,
+  });
+  assert.equal(valid.ok, true);
+  assert.equal(valid.data?.language, 'ta');
+  assert.equal(valid.data?.sourceLanguage, 'en');
+  assert.equal(valid.data?.seniorMode, true);
 });

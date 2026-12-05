@@ -2,6 +2,8 @@ import type {
   AnalyzeRequestPayload,
   ChatRequestPayload,
   ScamAnalysisResult,
+  SpeakRequestPayload,
+  SpeakResponsePayload,
 } from '../types/fraud';
 
 export class ApiRequestError extends Error {
@@ -35,7 +37,7 @@ export async function analyzeScamSubmission(
     });
   } catch {
     throw new ApiRequestError(
-      'Unable to connect to the FraudShield AI server. Check your connection and try again.',
+      'Unable to connect to the Dhokha Shield AI server. Check your connection and try again.',
       0,
       DEFAULT_FALLBACK_STEPS
     );
@@ -99,4 +101,39 @@ export async function sendAssistantMessage(
   }
 
   return data.reply;
+}
+
+export async function requestMultilingualSpeech(
+  payload: SpeakRequestPayload
+): Promise<SpeakResponsePayload> {
+  let response: Response;
+  try {
+    response = await fetch('/api/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  } catch {
+    throw new ApiRequestError(
+      'Could not connect to the voice service right now.',
+      0
+    );
+  }
+
+  let data: Record<string, unknown> = {};
+  try {
+    data = (await response.json()) as Record<string, unknown>;
+  } catch {
+    // Non-JSON response
+  }
+
+  if (!response.ok || typeof data.audioBase64 !== 'string') {
+    const errorMsg =
+      typeof data.error === 'string'
+        ? data.error
+        : 'Voice audio could not be generated right now.';
+    throw new ApiRequestError(errorMsg, response.status);
+  }
+
+  return data as unknown as SpeakResponsePayload;
 }

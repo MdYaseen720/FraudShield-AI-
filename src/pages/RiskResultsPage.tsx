@@ -10,6 +10,10 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { HighlightedContent } from '../components/HighlightedContent';
+import {
+  buildAnalysisVoiceBriefing,
+  MultilingualVoicePlayer,
+} from '../components/MultilingualVoicePlayer';
 import { RiskGauge } from '../components/RiskGauge';
 import { SpeakButton } from '../components/SpeakButton';
 import { getLanguageOption, getTranslations } from '../i18n/translations';
@@ -87,16 +91,7 @@ export function RiskResultsPage({
     (p) => p.detected
   );
 
-  const spokenSummary = [
-    `FraudShield AI estimated risk level is ${analysis.riskLevel}, with an AI estimate score of ${analysis.riskScore} out of 100. Remember, this is an AI estimate, not a verified guarantee.`,
-    `Suspected category: ${analysis.scamType}.`,
-    analysis.summary,
-    analysis.recommendedActions.length > 0
-      ? `Recommended immediate steps: ${analysis.recommendedActions
-          .map((a, idx) => `Step ${idx + 1}: ${a}`)
-          .join(' ')}`
-      : '',
-  ].join(' ');
+  const spokenSummary = buildAnalysisVoiceBriefing(analysis);
 
   return (
     <div className="space-y-6 sm:space-y-8">
@@ -125,6 +120,8 @@ export function RiskResultsPage({
             label={t.readResultsBtn}
             stopLabel={t.stopReadingBtn}
             lang={speechLocale}
+            languageCode={language}
+            sourceLanguage={analysis.language ?? 'en'}
             seniorMode={seniorMode}
           />
           <button
@@ -144,6 +141,13 @@ export function RiskResultsPage({
           </button>
         </div>
       </div>
+
+      {/* Speak Analysis Results in All 5 Languages */}
+      <MultilingualVoicePlayer
+        analysis={analysis}
+        activeLanguage={language}
+        seniorMode={seniorMode}
+      />
 
       {/* Primary Risk Overview */}
       <section className="rounded-xl bg-neutral-50 dark:bg-[#0D0D0F] border border-neutral-200 dark:border-neutral-800 p-5 sm:p-8">

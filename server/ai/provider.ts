@@ -2,8 +2,10 @@ import type {
   AnalyzeRequestPayload,
   ChatRequestPayload,
   ScamAnalysisResult,
-} from '../../src/types/fraud';
-import { GeminiScamProvider } from './geminiProvider';
+  SpeakRequestPayload,
+  SpeakResponsePayload,
+} from '../../src/types/fraud.ts';
+import { GeminiScamProvider } from './geminiProvider.ts';
 
 /**
  * Modular AI provider interface.
@@ -14,6 +16,7 @@ export interface AIProvider {
   readonly name: string;
   analyzeScam(payload: AnalyzeRequestPayload): Promise<ScamAnalysisResult>;
   chatSafetyAssistant(payload: ChatRequestPayload): Promise<string>;
+  synthesizeSpeech(payload: SpeakRequestPayload): Promise<SpeakResponsePayload>;
 }
 
 export class AIProviderError extends Error {

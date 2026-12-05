@@ -7,8 +7,9 @@ import type {
   PsychologicalPressureIndicator,
   RiskLevel,
   ScamAnalysisResult,
+  SpeakRequestPayload,
   SubmissionType,
-} from '../../src/types/fraud';
+} from '../../src/types/fraud.ts';
 
 export const MAX_TEXT_LENGTH = 10_000;
 export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB
@@ -215,6 +216,36 @@ export function validateChatRequest(
   };
 }
 
+export function validateSpeakRequest(
+  body: unknown
+): ValidationResult<SpeakRequestPayload> {
+  if (!body || typeof body !== 'object') {
+    return { ok: false, error: 'Invalid speech request.' };
+  }
+
+  const raw = body as Record<string, unknown>;
+  const text = sanitizePlainText(raw.text, 2500);
+  if (!text) {
+    return { ok: false, error: 'No text provided to read aloud.' };
+  }
+
+  const language = normalizeLanguageCode(raw.language);
+  const sourceLanguage =
+    typeof raw.sourceLanguage === 'string'
+      ? normalizeLanguageCode(raw.sourceLanguage)
+      : undefined;
+
+  return {
+    ok: true,
+    data: {
+      text,
+      language,
+      sourceLanguage,
+      seniorMode: Boolean(raw.seniorMode),
+    },
+  };
+}
+
 /**
  * Strips HTML tags and control characters from untrusted or AI-generated strings.
  */
@@ -276,6 +307,7 @@ export function sanitizeAnalysisOutput(
     submittedText: string;
     hadScreenshot: boolean;
     scenarioLabel?: string;
+    language?: LanguageCode;
   }
 ): ScamAnalysisResult {
   const rawScore = Number(rawOutput.riskScore);
@@ -404,5 +436,6 @@ export function sanitizeAnalysisOutput(
     submittedTextPreview: meta.submittedText.slice(0, 4000),
     hadScreenshot: meta.hadScreenshot,
     scenarioLabel: meta.scenarioLabel,
+    language: meta.language ?? 'en',
   };
 }

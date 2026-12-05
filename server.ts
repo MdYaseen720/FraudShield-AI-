@@ -3,11 +3,12 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { AIProviderError, createAIProvider } from './server/ai/provider';
+import { AIProviderError, createAIProvider } from './server/ai/provider.ts';
 import {
   validateAnalyzeRequest,
   validateChatRequest,
-} from './server/ai/validation';
+  validateSpeakRequest,
+} from './server/ai/validation.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -149,6 +150,41 @@ async function startServer() {
     }
   });
 
+  app.post('/api/speak', async (req, res) => {
+    const clientIp = req.ip || 'unknown';
+    if (!checkRateLimit(clientIp)) {
+      res.status(429).json({
+        error: 'Too many voice requests. Please pause a moment and try again.',
+      });
+      return;
+    }
+
+    const validation = validateSpeakRequest(req.body);
+    if (!validation.ok || !validation.data) {
+      res.status(400).json({
+        error: validation.error || 'Invalid speech request.',
+      });
+      return;
+    }
+
+    try {
+      const audio = await aiProvider.synthesizeSpeech(validation.data);
+      res.json(audio);
+    } catch (error) {
+      if (error instanceof AIProviderError) {
+        console.error('[Dhokha Shield AI] Speak error:', error.message);
+        res.status(error.statusCode).json({
+          error: error.userMessage,
+        });
+        return;
+      }
+      console.error('[Dhokha Shield AI] Unexpected speak error:', error);
+      res.status(500).json({
+        error: 'Voice generation is temporarily unavailable.',
+      });
+    }
+  });
+
   // Handle oversized JSON payloads cleanly
   app.use(
     (
@@ -168,14 +204,7 @@ async function startServer() {
     }
   );
 
-  if (!IS_PRODUCTION) {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
-  } else {
+  const mountStaticDist = () => {
     const distDir = path.resolve(__dirname, 'dist');
     app.use(express.static(distDir));
     app.get('*', (_req, res) => {
@@ -186,10 +215,25 @@ async function startServer() {
         res.status(404).send('Build output not found. Run npm run build first.');
       }
     });
+  };
+
+  if (!IS_PRODUCTION) {
+    try {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    } catch {
+      mountStaticDist();
+    }
+  } else {
+    mountStaticDist();
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`FraudShield AI server running on http://0.0.0.0:${PORT}`);
+    console.log(`Dhokha Shield AI server running on http://0.0.0.0:${PORT}`);
   });
 }
 
