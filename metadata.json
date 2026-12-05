@@ -1,0 +1,6 @@
+{
+  "name": "FraudShield AI",
+  "description": "AI-powered digital arrest and fake police scam detection, psychological pressure analysis, and emergency protection platform for India.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
